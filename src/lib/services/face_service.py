@@ -173,23 +173,6 @@ class FaceService:
             return self._l2_similarity(a, b)
         return self._cosine(a, b)
 
-    def identify(self, query_embedding: list[float]) -> tuple[str, float]:
-        records = self.store.all()
-        if not records:
-            return "unknown", 0.0
-
-        best_label = "unknown"
-        best_score = -1.0
-        for record in records:
-            score = self.similarity(query_embedding, record.embedding)
-            if score > best_score:
-                best_score = score
-                best_label = record.etiqueta
-
-        if best_score < self.similarity_threshold:
-            return "unknown", max(best_score, 0.0)
-        return best_label, best_score
-
     def register_identity(
         self, identity: str, image_path: str, metadata: dict[str, object]
     ) -> EmbeddingRecord:
@@ -221,14 +204,14 @@ class FaceService:
         logger.info(f"Identity registered: {identity} with image: {image_path}")
         return record
 
-    def predict(self, source_path: str, output_path: Path) -> str:
+    def predict(self,source_path: str, output_path: Path, threshold: float | None = None,) -> str:
         image = self._load_image(source_path)
         faces = self.detect_faces(image)
         detections: list[FaceDetection] = []
         for (x1, y1, x2, y2) in faces:
             aligned = self.align_face(image, (x1, y1, x2, y2))
             embedding = self.extract_embedding_from_face(aligned)
-            label, score = self.identify(embedding)
+            label, score = self.identify(embedding, threshold=threshold)
             kps = getattr(aligned, "keypoints", None)
             kps_arr = np.asarray(kps) if kps is not None else None
             detections.append(
@@ -253,3 +236,29 @@ class FaceService:
             encoding="utf-8",
         )
         return str(result_file)
+
+    def identify(self, query_embedding: list[float], threshold: float | None = None, ) -> tuple[str, float]:
+        effective_threshold = (
+            threshold if threshold is not None else self.similarity_threshold
+    )
+        records = self.store.all()
+        if not records:
+            return "unknown", 0.0
+
+        best_label = "unknown"
+        best_score = -1.0
+        for record in records:
+            score = self.similarity(query_embedding, record.embedding)
+            if score > best_score:
+                best_score = score
+                best_label = record.etiqueta
+
+        logger.info(
+            f"identify: best={best_label}@{best_score:.4f} "
+            f"threshold={effective_threshold} "
+            f"({'override' if threshold is not None else 'default'})"
+        )
+
+        if best_score < effective_threshold:
+            return "unknown", max(best_score, 0.0)
+        return best_label, best_score

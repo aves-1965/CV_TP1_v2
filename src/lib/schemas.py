@@ -33,6 +33,13 @@ class AlignedFace(BaseModel):
 class PredictRequest(BaseModel):
     source_path: str
     source_type: Literal["image", "video"] = "image"
+    threshold: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Override puntual del SIMILARITY_THRESHOLD del sistema. "
+                    "Si es None, se usa el default del .env.",
+    )
 
 
 class AsyncTaskCreated(BaseModel):
@@ -71,3 +78,9 @@ class PredictResult(BaseModel):
     source_path: str
     detections: list[FaceDetection]
     detected_people: list[str]
+
+class ConfigResponse(BaseModel):
+    """Defaults del sistema relevantes para el cliente."""
+    similarity_metric: str
+    similarity_threshold: float
+    face_size: int

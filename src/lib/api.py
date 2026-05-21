@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from lib.config import settings
 from lib.schemas import (
     AsyncTaskCreated,
+    ConfigResponse,
     InsertRequest,
     PredictRequest,
     StatusResponse,
@@ -128,6 +129,16 @@ async def upload_image(file: UploadFile = File(...)) -> UploadResponse:
         download_url=f"/files/output/{rel.as_posix()}",
     )
 
+@router.get("/config", response_model=ConfigResponse)
+async def get_config() -> ConfigResponse:
+    """Defaults del sistema. Sirve al frontend para inicializar controles
+    (por ejemplo, el slider de umbral en la pestaña Predecir)."""
+    return ConfigResponse(
+        similarity_metric=settings.similarity_metric,
+        similarity_threshold=settings.similarity_threshold,
+        face_size=settings.face_size,
+    )
+
 
 @router.get("/files/output/{file_path:path}")
 async def download_output_file(file_path: str) -> FileResponse:
@@ -170,7 +181,9 @@ async def predict(payload: PredictRequest, response: Response) -> AsyncTaskCreat
     async def _process() -> str:
         await asyncio.sleep(0.05)
         logger.info(f"Predicting image: {payload.source_path}")
-        return face_service.predict(payload.source_path, settings.output_path)
+        return face_service.predict(payload.source_path, 
+                                    settings.output_path, 
+                                    threshold=payload.threshold)
 
     task_manager.schedule(job_id, _process())
     return AsyncTaskCreated(job_id=job_id)

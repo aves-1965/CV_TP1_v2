@@ -27,6 +27,23 @@ def _abs_url(rel: str | None) -> str | None:
     return f"{API_BASE}{rel}" if rel.startswith("/") else f"{API_BASE}/{rel}"
 
 
+def fetch_default_threshold() -> float:
+    """Lee el SIMILARITY_THRESHOLD del backend (que a su vez lo lee del .env).
+
+    Sirve para inicializar el slider de la pestaña Predecir con el default del
+    sistema, manteniendo el .env como única fuente de verdad. Si el backend no
+    responde (puede pasar si arranca después que el frontend), devuelve un valor
+    razonable de fallback.
+    """
+    try:
+        with _client() as c:
+            r = c.get(f"{API_BASE}/config")
+            r.raise_for_status()
+            return float(r.json().get("similarity_threshold", 0.5))
+    except Exception:
+        return 0.5
+
+
 def upload_numpy_image(image: np.ndarray | None) -> str:
     if image is None:
         raise ValueError("Falta la imagen.")
@@ -130,18 +147,23 @@ def decode_image_bytes(content: bytes) -> np.ndarray | None:
     return img
 
 
-def start_predict(image: np.ndarray | None) -> tuple[str, str]:
+def start_predict(
+    image: np.ndarray | None, threshold: float | None = None
+) -> tuple[str, str]:
     try:
         path = upload_numpy_image(image)
+        payload: dict[str, Any] = {"source_path": path, "source_type": "image"}
+        if threshold is not None:
+            payload["threshold"] = float(threshold)
         with _client() as c:
-            r = c.post(
-                f"{API_BASE}/predict",
-                json={"source_path": path, "source_type": "image"},
-            )
+            r = c.post(f"{API_BASE}/predict", json=payload)
             r.raise_for_status()
             job_id = r.json()["job_id"]
+        thr_txt = (
+            f" (threshold={float(threshold):.2f})" if threshold is not None else ""
+        )
         msg = (
-            f"Trabajo encolado. **job_id:** `{job_id}`\n\n"
+            f"Trabajo encolado{thr_txt}. **job_id:** `{job_id}`\n\n"
             f"Enlaces del backend: `{API_BASE}`\n\n"
             "Pulsa **Consultar resultado de este job** o ve a **Estado y resultados**."
         )
@@ -265,6 +287,13 @@ def consult_status(job_id: str) -> tuple[np.ndarray | None, str, str, str]:
 
 def build_ui() -> gr.Blocks:
     title = os.environ.get("APP_NAME", "Reconocimiento facial") + " — UI (externa)"
+
+    # Default del sistema (viene del .env del backend vía GET /config).
+    # El slider de Predecir se inicializa con este valor: si el usuario no lo
+    # toca, el comportamiento es idéntico al default. Si lo mueve, se hace un
+    # override puntual por-request (no modifica el sistema).
+    default_threshold = fetch_default_threshold()
+
     with gr.Blocks(title=title, theme=gr.themes.Soft()) as demo:
         gr.Markdown(
             "### Reconocimiento facial (cliente HTTP)\n"
@@ -280,6 +309,21 @@ def build_ui() -> gr.Blocks:
         with gr.Tab("Predecir"):
             gr.Markdown("Llama a `POST /upload` y `POST /predict`.")
             pred_in = gr.Image(label="Imagen", type="numpy", height=320)
+            pred_threshold = gr.Slider(
+                minimum=0.0,
+                maximum=1.0,
+                value=default_threshold,
+                step=0.01,
+                label=(
+                    f"Umbral de validación "
+                    f"(default del sistema: {default_threshold:.2f})"
+                ),
+                info=(
+                    "Mayor = más estricto. Si el score de similitud no supera "
+                    "este umbral, la cara se reporta como 'unknown'. "
+                    "El cambio aplica solo a esta predicción; no modifica el .env."
+                ),
+            )
             pred_btn = gr.Button("Iniciar predicción", variant="primary")
             pred_log = gr.Markdown()
             pred_quick = gr.Button("Consultar resultado de este job")
@@ -300,8 +344,10 @@ def build_ui() -> gr.Blocks:
             json_out = gr.Code(label="JSON (predicción)", language="json", lines=16)
             extra_md = gr.Markdown()
 
-        def _on_pred(img: np.ndarray | None) -> tuple[str, str, str, None, str]:
-            jid, msg = start_predict(img)
+        def _on_pred(
+            img: np.ndarray | None, threshold: float
+        ) -> tuple[str, str, str, None, str]:
+            jid, msg = start_predict(img, threshold=threshold)
             return jid, msg, jid, None, ""
 
         def _on_reg(name: str, img: np.ndarray | None) -> tuple[str, str, str, None, str]:
@@ -310,7 +356,7 @@ def build_ui() -> gr.Blocks:
 
         pred_btn.click(
             _on_pred,
-            pred_in,
+            [pred_in, pred_threshold],
             [job_id_shared, pred_log, status_in, vis_out, json_out],
         )
         reg_btn.click(
